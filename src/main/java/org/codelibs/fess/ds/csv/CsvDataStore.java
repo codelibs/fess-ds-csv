@@ -363,7 +363,8 @@ public class CsvDataStore extends AbstractDataStore {
                     callback.store(paramMap, dataMap);
                     crawlerStatsHelper.record(statsKey, StatsAction.FINISHED);
                 } catch (final CrawlingAccessException e) {
-                    logger.warn("Crawling Access Exception at : {}", dataMap, e);
+                    // the position of the row, never its data map: that is the content of the document
+                    logger.warn("Crawling Access Exception at : {}:{}", csvFile.getAbsolutePath(), csvReader.getLineNumber(), e);
 
                     Throwable target = e;
                     if (target instanceof final MultipleCrawlingAccessException ex) {
@@ -394,7 +395,7 @@ public class CsvDataStore extends AbstractDataStore {
                     failureUrlService.store(dataConfig, errorName, url, target);
                     crawlerStatsHelper.record(statsKey, StatsAction.ACCESS_EXCEPTION);
                 } catch (final Throwable t) {
-                    logger.warn("Crawling Access Exception at : {}", dataMap, t);
+                    logger.warn("Crawling Access Exception at : {}:{}", csvFile.getAbsolutePath(), csvReader.getLineNumber(), t);
                     final String url = csvFile.getAbsolutePath() + ":" + csvReader.getLineNumber();
                     final FailureUrlService failureUrlService = ComponentUtil.getComponent(FailureUrlService.class);
                     failureUrlService.store(dataConfig, t.getClass().getCanonicalName(), url, t);

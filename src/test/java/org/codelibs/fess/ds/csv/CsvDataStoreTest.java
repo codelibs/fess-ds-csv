@@ -1084,6 +1084,42 @@ public class CsvDataStoreTest extends UnitDsTestCase {
         return messages;
     }
 
+    @Test
+    public void test_processCsv_logs_the_position_of_a_failed_row_and_none_of_its_values() throws Exception {
+        for (final RuntimeException failure : new RuntimeException[] { new IllegalStateException("rejected"),
+                new org.codelibs.fess.crawler.exception.CrawlingAccessException("not accessible") }) {
+            registerCrawlerComponents();
+            final java.util.List<String> failureUrls = registerFailureUrlRecorder();
+            final java.io.File csvFile = writeTempCsv("id,body\n1,SECRET-MARKER\n");
+            try {
+                final TestIndexUpdateCallback callback = new TestIndexUpdateCallback() {
+                    @Override
+                    public void store(final org.codelibs.fess.entity.DataStoreParams paramMap,
+                            final java.util.Map<String, Object> dataMap) {
+                        throw failure;
+                    }
+                };
+                final org.codelibs.fess.entity.DataStoreParams paramMap = new org.codelibs.fess.entity.DataStoreParams();
+                paramMap.put("script_type", "javascript");
+                final java.util.Map<String, String> scriptMap = new java.util.LinkedHashMap<>();
+                scriptMap.put("url", "\"http://example.com/\" + id");
+                scriptMap.put("content", "body");
+
+                final java.util.List<String> logMessages = captureLogs(
+                        () -> dataStore.processCsv(new org.codelibs.fess.opensearch.config.exentity.DataConfig(), callback, paramMap,
+                                scriptMap, new java.util.HashMap<>(), dataStore.buildCsvConfig(paramMap), csvFile, 0L, "UTF-8", true));
+
+                assertEquals(1, failureUrls.size());
+                final String position = failureUrls.get(0).substring(failureUrls.get(0).indexOf(" @ ") + 3);
+                assertTrue(position.startsWith(csvFile.getAbsolutePath() + ":"));
+                assertTrue(logMessages.stream().anyMatch(m -> m.endsWith(position)));
+                assertFalse(logMessages.stream().anyMatch(m -> m.contains("SECRET-MARKER")));
+            } finally {
+                csvFile.delete();
+            }
+        }
+    }
+
     /** Registers a FailureUrlService that only remembers "errorName @ url". */
     private java.util.List<String> registerFailureUrlRecorder() {
         final java.util.List<String> failureUrls = new java.util.ArrayList<>();
