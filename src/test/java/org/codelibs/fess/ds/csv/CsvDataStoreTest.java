@@ -1291,6 +1291,14 @@ public class CsvDataStoreTest extends UnitDsTestCase {
     }
 
     @Test
+    public void test_storeData_keeps_old_docs_over_an_explicit_delete_old_docs(
+            @org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir) {
+        final String missing = tempDir.resolve("missing.csv") + "\ndelete_old_docs=true";
+
+        assertEquals("false", crawl(new TestIndexUpdateCallback(), "files", missing).getAsString("delete_old_docs"));
+    }
+
+    @Test
     public void test_storeData_deletes_old_docs_when_everything_is_there(@org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir)
             throws Exception {
         // an empty directory, a file with another suffix and a blank entry are not missing data
