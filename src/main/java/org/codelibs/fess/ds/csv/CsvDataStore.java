@@ -100,6 +100,9 @@ public class CsvDataStore extends AbstractDataStore {
     /** Parameter name for CSV file encoding. */
     protected static final String CSV_FILE_ENCODING_PARAM = "file_encoding";
 
+    /** The parameter of Fess that stops the deletion of the documents a crawl did not reach. */
+    private static final String DELETE_OLD_DOCS_PARAM = "delete_old_docs";
+
     /** Parameter name for CSV file paths. */
     protected static final String CSV_FILES_PARAM = "files";
 
@@ -134,19 +137,9 @@ public class CsvDataStore extends AbstractDataStore {
      * @return list of CSV files to process
      */
     protected List<File> getCsvFileList(final DataStoreParams paramMap) {
-        return getCsvFileList(paramMap, new ArrayList<>());
-    }
-
-    /**
-     * Gets the list of CSV files to process, and collects the configured paths that are not there.
-     *
-     * @param paramMap the data store parameters
-     * @param notFoundList receives each configured file that does not exist, and each configured directory that cannot be listed
-     * @return list of CSV files to process
-     */
-    protected List<File> getCsvFileList(final DataStoreParams paramMap, final List<String> notFoundList) {
         String value = paramMap.getAsString(CSV_FILES_PARAM);
         final List<File> fileList = new ArrayList<>();
+        final List<String> notFoundList = new ArrayList<>();
         if (StringUtil.isBlank(value)) {
             value = paramMap.getAsString(CSV_DIRS_PARAM);
             if (StringUtil.isBlank(value)) {
@@ -181,6 +174,11 @@ public class CsvDataStore extends AbstractDataStore {
                     }
                 }
             }
+        }
+        if (!notFoundList.isEmpty()) {
+            // the crawl does not see all the data, so the documents it does not reach are not known to be removed
+            logger.warn("Stale documents are not deleted because files or directories are not found: {}", String.join(", ", notFoundList));
+            paramMap.put(DELETE_OLD_DOCS_PARAM, Constants.FALSE);
         }
         if (fileList.isEmpty() && logger.isDebugEnabled()) {
             logger.debug("No csv files in {}", value);
@@ -241,29 +239,13 @@ public class CsvDataStore extends AbstractDataStore {
     @Override
     protected void storeData(final DataConfig dataConfig, final IndexUpdateCallback callback, final DataStoreParams paramMap,
             final Map<String, String> scriptMap, final Map<String, Object> defaultDataMap) {
-        checkNotFound(processCsvFiles(dataConfig, callback, paramMap, scriptMap, defaultDataMap));
-    }
-
-    /**
-     * Processes the configured CSV files that exist.
-     *
-     * @param dataConfig the data configuration
-     * @param callback the index update callback
-     * @param paramMap the data store parameters
-     * @param scriptMap the script mappings
-     * @param defaultDataMap the default data map
-     * @return the configured files and directories that were not found
-     */
-    protected List<String> processCsvFiles(final DataConfig dataConfig, final IndexUpdateCallback callback, final DataStoreParams paramMap,
-            final Map<String, String> scriptMap, final Map<String, Object> defaultDataMap) {
 
         final long readInterval = getReadInterval(paramMap);
 
-        final List<String> notFoundList = new ArrayList<>();
-        final List<File> csvFileList = getCsvFileList(paramMap, notFoundList);
+        final List<File> csvFileList = getCsvFileList(paramMap);
         if (csvFileList.isEmpty()) {
             logger.warn("No CSV file.");
-            return notFoundList;
+            return;
         }
 
         final String csvFileEncoding = getCsvFileEncoding(paramMap);
@@ -273,20 +255,6 @@ public class CsvDataStore extends AbstractDataStore {
         for (final File csvFile : csvFileList) {
             processCsv(dataConfig, callback, paramMap, scriptMap, defaultDataMap, csvConfig, csvFile, readInterval, csvFileEncoding,
                     hasHeaderLine);
-        }
-        return notFoundList;
-    }
-
-    /**
-     * Fails the crawl if a configured file or directory was not found. A crawl that returns normally counts as
-     * complete, and the documents it did not reach, including those of a missing file, are then deleted.
-     *
-     * @param notFoundList the configured files and directories that were not found
-     * @throws DataStoreException if the list is not empty
-     */
-    protected void checkNotFound(final List<String> notFoundList) {
-        if (!notFoundList.isEmpty()) {
-            throw new DataStoreException("CSV files or directories are not found: " + String.join(", ", notFoundList));
         }
     }
 

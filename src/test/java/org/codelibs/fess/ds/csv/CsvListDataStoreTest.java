@@ -772,7 +772,7 @@ public class CsvListDataStoreTest extends UnitDsTestCase {
         }
     }
 
-    private void crawl(final CommitRecordingCallback callback, final String key, final String value) {
+    private org.codelibs.fess.entity.DataStoreParams crawl(final CommitRecordingCallback callback, final String key, final String value) {
         registerCrawlerComponents();
         ComponentUtil.register(new org.codelibs.fess.crawler.client.CrawlerClientFactory(),
                 org.codelibs.fess.crawler.client.CrawlerClientFactory.class.getCanonicalName());
@@ -785,34 +785,24 @@ public class CsvListDataStoreTest extends UnitDsTestCase {
         scriptMap.put("url", "\"http://example.com/\" + id");
         dataStore.storeData(new org.codelibs.fess.opensearch.config.exentity.DataConfig(), callback, paramMap, scriptMap,
                 new java.util.HashMap<>());
+        return paramMap;
     }
 
     @Test
-    public void test_storeData_commits_the_other_files_and_fails_when_one_file_is_missing(
-            @org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir) throws Exception {
+    public void test_storeData_keeps_old_docs_when_one_file_is_missing(@org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir)
+            throws Exception {
         final java.io.File file = tempDir.resolve("first.csv").toFile();
         java.nio.file.Files.writeString(file.toPath(), "id\n1\n", java.nio.charset.StandardCharsets.UTF_8);
         file.setLastModified(System.currentTimeMillis() - 20000);
-        final String missing = tempDir.resolve("missing.csv").toString();
         final CommitRecordingCallback callback = new CommitRecordingCallback();
 
-        final org.codelibs.fess.exception.DataStoreException e = org.junit.jupiter.api.Assertions.assertThrows(
-                org.codelibs.fess.exception.DataStoreException.class, () -> crawl(callback, "files", file.getPath() + "," + missing));
+        final org.codelibs.fess.entity.DataStoreParams paramMap =
+                crawl(callback, "files", file.getPath() + "," + tempDir.resolve("missing.csv"));
 
-        assertTrue(e.getMessage(), e.getMessage().endsWith(": " + missing));
+        assertEquals("false", paramMap.getAsString("delete_old_docs"));
         assertTrue(callback.committed);
         // the file that is there was processed, which deletes it
         assertFalse(file.exists());
-    }
-
-    @Test
-    public void test_storeData_fails_when_a_directory_is_missing(@org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir) {
-        final CommitRecordingCallback callback = new CommitRecordingCallback();
-
-        org.junit.jupiter.api.Assertions.assertThrows(org.codelibs.fess.exception.DataStoreException.class,
-                () -> crawl(callback, "directories", tempDir.resolve("missing").toString()));
-
-        assertTrue(callback.committed);
     }
 
     @Test
