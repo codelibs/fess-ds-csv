@@ -28,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 import org.apache.commons.text.StringEscapeUtils;
@@ -103,6 +104,9 @@ public class CsvDataStore extends AbstractDataStore {
     /** The parameter of Fess that stops the deletion of the documents a crawl did not reach. */
     private static final String DELETE_OLD_DOCS_PARAM = "delete_old_docs";
 
+    /** Key of the holder that tells store() that a configured file or directory is not there. */
+    private static final String MISSING_SOURCE_PARAM = "csvdatastore.missing_source";
+
     /** Parameter name for CSV file paths. */
     protected static final String CSV_FILES_PARAM = "files";
 
@@ -128,6 +132,18 @@ public class CsvDataStore extends AbstractDataStore {
     @Override
     protected String getName() {
         return this.getClass().getSimpleName();
+    }
+
+    @Override
+    public void store(final DataConfig dataConfig, final IndexUpdateCallback callback, final DataStoreParams initParamMap) {
+        // storeData() receives a shallow copy of initParamMap, so it shares this holder
+        final AtomicBoolean missingSource = new AtomicBoolean();
+        initParamMap.put(MISSING_SOURCE_PARAM, missingSource);
+        super.store(dataConfig, callback, initParamMap);
+        if (missingSource.get()) {
+            // Fess reads this from its own parameters when it decides whether to delete old documents
+            initParamMap.put(DELETE_OLD_DOCS_PARAM, Constants.FALSE);
+        }
     }
 
     /**
@@ -178,7 +194,9 @@ public class CsvDataStore extends AbstractDataStore {
         if (!notFoundList.isEmpty()) {
             // the crawl does not see all the data, so the documents it does not reach are not known to be removed
             logger.warn("Stale documents are not deleted because files or directories are not found: {}", String.join(", ", notFoundList));
-            paramMap.put(DELETE_OLD_DOCS_PARAM, Constants.FALSE);
+            if (paramMap.get(MISSING_SOURCE_PARAM) instanceof final AtomicBoolean missingSource) {
+                missingSource.set(true);
+            }
         }
         if (fileList.isEmpty() && logger.isDebugEnabled()) {
             logger.debug("No csv files in {}", value);

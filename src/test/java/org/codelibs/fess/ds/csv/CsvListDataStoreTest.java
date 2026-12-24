@@ -776,16 +776,15 @@ public class CsvListDataStoreTest extends UnitDsTestCase {
         registerCrawlerComponents();
         ComponentUtil.register(new org.codelibs.fess.crawler.client.CrawlerClientFactory(),
                 org.codelibs.fess.crawler.client.CrawlerClientFactory.class.getCanonicalName());
-        final org.codelibs.fess.entity.DataStoreParams paramMap = new org.codelibs.fess.entity.DataStoreParams();
-        paramMap.put("script_type", "javascript");
-        paramMap.put("has_header_line", "true");
-        paramMap.put("timestamp_margin", "10000");
-        paramMap.put(key, value);
-        final java.util.Map<String, String> scriptMap = new java.util.LinkedHashMap<>();
-        scriptMap.put("url", "\"http://example.com/\" + id");
-        dataStore.storeData(new org.codelibs.fess.opensearch.config.exentity.DataConfig(), callback, paramMap, scriptMap,
-                new java.util.HashMap<>());
-        return paramMap;
+        ComponentUtil.register(new org.codelibs.fess.helper.CrawlingInfoHelper(), "crawlingInfoHelper");
+        final org.codelibs.fess.opensearch.config.exentity.DataConfig dataConfig =
+                new org.codelibs.fess.opensearch.config.exentity.DataConfig();
+        dataConfig.setBoost(1.0f);
+        dataConfig.setHandlerParameter("script_type=javascript\nhas_header_line=true\ntimestamp_margin=10000\n" + key + "=" + value);
+        dataConfig.setHandlerScript("url=\"http://example.com/\" + id");
+        final org.codelibs.fess.entity.DataStoreParams initParamMap = new org.codelibs.fess.entity.DataStoreParams();
+        dataStore.store(dataConfig, callback, initParamMap);
+        return initParamMap;
     }
 
     @Test
