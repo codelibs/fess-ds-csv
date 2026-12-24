@@ -134,6 +134,17 @@ public class CsvDataStore extends AbstractDataStore {
      * @return list of CSV files to process
      */
     protected List<File> getCsvFileList(final DataStoreParams paramMap) {
+        return getCsvFileList(paramMap, new ArrayList<>());
+    }
+
+    /**
+     * Gets the list of CSV files to process, and collects the configured paths that are not there.
+     *
+     * @param paramMap the data store parameters
+     * @param notFoundList receives each configured file that does not exist, and each configured directory that cannot be listed
+     * @return list of CSV files to process
+     */
+    protected List<File> getCsvFileList(final DataStoreParams paramMap, final List<String> notFoundList) {
         String value = paramMap.getAsString(CSV_FILES_PARAM);
         final List<File> fileList = new ArrayList<>();
         if (StringUtil.isBlank(value)) {
@@ -144,13 +155,15 @@ public class CsvDataStore extends AbstractDataStore {
             logger.info("{}={}", CSV_DIRS_PARAM, value);
             final String[] values = value.split(",");
             for (final String path : values) {
-                final File dir = new File(path);
-                if (dir.isDirectory()) {
-                    stream(dir.listFiles()).of(stream -> stream.filter(f -> isCsvFile(f.getParentFile(), f.getName(), paramMap))
+                // null if the path is not a directory or cannot be read, unlike an empty directory
+                final File[] files = new File(path).listFiles();
+                if (files != null) {
+                    stream(files).of(stream -> stream.filter(f -> isCsvFile(f.getParentFile(), f.getName(), paramMap))
                             .sorted(Comparator.comparingLong(File::lastModified))
                             .forEach(f -> fileList.add(f)));
-                } else {
-                    logger.warn("{} is not a directory.", path);
+                } else if (StringUtil.isNotBlank(path)) {
+                    logger.warn("{} is not a directory or cannot be read.", path);
+                    notFoundList.add(path);
                 }
             }
         } else {
@@ -162,6 +175,10 @@ public class CsvDataStore extends AbstractDataStore {
                     fileList.add(file);
                 } else {
                     logger.warn("{} is not found.", path);
+                    // a file that is there but is not read, such as one with another suffix, is not missing
+                    if (!file.isFile() && StringUtil.isNotBlank(path)) {
+                        notFoundList.add(path);
+                    }
                 }
             }
         }
@@ -224,13 +241,29 @@ public class CsvDataStore extends AbstractDataStore {
     @Override
     protected void storeData(final DataConfig dataConfig, final IndexUpdateCallback callback, final DataStoreParams paramMap,
             final Map<String, String> scriptMap, final Map<String, Object> defaultDataMap) {
+        checkNotFound(processCsvFiles(dataConfig, callback, paramMap, scriptMap, defaultDataMap));
+    }
+
+    /**
+     * Processes the configured CSV files that exist.
+     *
+     * @param dataConfig the data configuration
+     * @param callback the index update callback
+     * @param paramMap the data store parameters
+     * @param scriptMap the script mappings
+     * @param defaultDataMap the default data map
+     * @return the configured files and directories that were not found
+     */
+    protected List<String> processCsvFiles(final DataConfig dataConfig, final IndexUpdateCallback callback, final DataStoreParams paramMap,
+            final Map<String, String> scriptMap, final Map<String, Object> defaultDataMap) {
 
         final long readInterval = getReadInterval(paramMap);
 
-        final List<File> csvFileList = getCsvFileList(paramMap);
+        final List<String> notFoundList = new ArrayList<>();
+        final List<File> csvFileList = getCsvFileList(paramMap, notFoundList);
         if (csvFileList.isEmpty()) {
             logger.warn("No CSV file.");
-            return;
+            return notFoundList;
         }
 
         final String csvFileEncoding = getCsvFileEncoding(paramMap);
@@ -240,6 +273,20 @@ public class CsvDataStore extends AbstractDataStore {
         for (final File csvFile : csvFileList) {
             processCsv(dataConfig, callback, paramMap, scriptMap, defaultDataMap, csvConfig, csvFile, readInterval, csvFileEncoding,
                     hasHeaderLine);
+        }
+        return notFoundList;
+    }
+
+    /**
+     * Fails the crawl if a configured file or directory was not found. A crawl that returns normally counts as
+     * complete, and the documents it did not reach, including those of a missing file, are then deleted.
+     *
+     * @param notFoundList the configured files and directories that were not found
+     * @throws DataStoreException if the list is not empty
+     */
+    protected void checkNotFound(final List<String> notFoundList) {
+        if (!notFoundList.isEmpty()) {
+            throw new DataStoreException("CSV files or directories are not found: " + String.join(", ", notFoundList));
         }
     }
 

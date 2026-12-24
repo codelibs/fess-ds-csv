@@ -16,6 +16,7 @@
 package org.codelibs.fess.ds.csv;
 
 import java.io.File;
+import java.util.List;
 import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
@@ -147,14 +148,17 @@ public class CsvListDataStore extends CsvDataStore {
         }
         final CrawlerClientFactory crawlerClientFactory = ComponentUtil.getCrawlerClientFactory();
         dataConfig.initializeClientFactory(() -> crawlerClientFactory);
+        final List<String> notFoundList;
         try {
             final FileListIndexUpdateCallbackImpl fileListIndexUpdateCallback =
                     new FileListIndexUpdateCallbackImpl(callback, crawlerClientFactory, nThreads);
-            super.storeData(dataConfig, fileListIndexUpdateCallback, paramMap, scriptMap, defaultDataMap);
+            notFoundList = processCsvFiles(dataConfig, fileListIndexUpdateCallback, paramMap, scriptMap, defaultDataMap);
             fileListIndexUpdateCallback.commit();
         } catch (final Exception e) {
             throw new DataStoreException(e);
         }
+        // only after the commit, which finishes the events of the files that were read
+        checkNotFound(notFoundList);
     }
 
     @Override
