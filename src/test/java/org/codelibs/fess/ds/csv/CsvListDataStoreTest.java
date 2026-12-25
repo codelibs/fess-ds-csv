@@ -761,4 +761,32 @@ public class CsvListDataStoreTest extends UnitDsTestCase {
             csvFile.delete();
         }
     }
+
+    @Test
+    public void test_storeData_deletes_the_file_only_when_the_changes_are_indexed() throws Exception {
+        registerCrawlerComponents();
+        org.codelibs.fess.util.ComponentUtil.register(new org.codelibs.fess.crawler.client.CrawlerClientFactory(),
+                org.codelibs.fess.crawler.client.CrawlerClientFactory.class.getCanonicalName());
+        for (final boolean failed : new boolean[] { true, false }) {
+            final java.io.File csvFile = writeTempCsv("id\n1\n");
+            assertTrue(csvFile.setLastModified(System.currentTimeMillis() - 60_000L));
+            try {
+                final TestIndexUpdateCallback callback = new TestIndexUpdateCallback() {
+                    @Override
+                    public Throwable getFailure(final String configId) {
+                        return failed ? new IllegalStateException("write blocked") : null;
+                    }
+                };
+                final org.codelibs.fess.entity.DataStoreParams paramMap = new org.codelibs.fess.entity.DataStoreParams();
+                paramMap.put("files", csvFile.getAbsolutePath());
+
+                dataStore.storeData(new org.codelibs.fess.opensearch.config.exentity.DataConfig(), callback, paramMap,
+                        new java.util.LinkedHashMap<>(), new java.util.HashMap<>());
+
+                assertEquals(failed, csvFile.exists());
+            } finally {
+                csvFile.delete();
+            }
+        }
+    }
 }

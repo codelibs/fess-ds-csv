@@ -16,6 +16,7 @@
 package org.codelibs.fess.ds.csv;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
@@ -48,6 +49,9 @@ public class CsvListDataStore extends CsvDataStore {
 
     /** Parameter name for ignoring data store exceptions. */
     protected static final String IGNORE_DATA_STORE_EXCEPTION_PARAM = "ignore_data_store_exception";
+
+    /** Key of the holder that collects the processed files until their changes are in the index. */
+    private static final String PROCESSED_FILES_PARAM = "csvlistdatastore.processed_files";
 
     /** Whether to delete processed CSV files. */
     public boolean deleteProcessedFile = true;
@@ -147,6 +151,8 @@ public class CsvListDataStore extends CsvDataStore {
         }
         final CrawlerClientFactory crawlerClientFactory = ComponentUtil.getCrawlerClientFactory();
         dataConfig.initializeClientFactory(() -> crawlerClientFactory);
+        final ProcessedFiles processedFiles = new ProcessedFiles();
+        paramMap.put(PROCESSED_FILES_PARAM, processedFiles);
         try {
             final FileListIndexUpdateCallbackImpl fileListIndexUpdateCallback =
                     new FileListIndexUpdateCallbackImpl(callback, crawlerClientFactory, nThreads);
@@ -154,6 +160,15 @@ public class CsvListDataStore extends CsvDataStore {
             fileListIndexUpdateCallback.commit();
         } catch (final Exception e) {
             throw new DataStoreException(e);
+        }
+
+        // a file is the only record of its changes: keep it for the next crawl if documents were not indexed
+        if (callback.getFailure(dataConfig.getConfigId()) != null) {
+            if (!processedFiles.isEmpty()) {
+                logger.warn("Processed files are not deleted because documents were not indexed: {}", processedFiles);
+            }
+        } else {
+            processedFiles.forEach(this::deleteCsvFile);
         }
     }
 
@@ -165,9 +180,13 @@ public class CsvListDataStore extends CsvDataStore {
             super.processCsv(dataConfig, callback, paramMap, scriptMap, defaultDataMap, csvConfig, csvFile, readInterval, csvFileEncoding,
                     hasHeaderLine);
 
-            // delete csv file
-            if (isDeleteProcessedFile(paramMap) && !csvFile.delete()) {
-                logger.warn("Failed to delete {}", csvFile.getAbsolutePath());
+            if (isDeleteProcessedFile(paramMap)) {
+                // storeData() deletes the file once its changes are in the index
+                if (paramMap.get(PROCESSED_FILES_PARAM) instanceof final ProcessedFiles processedFiles) {
+                    processedFiles.add(csvFile);
+                } else {
+                    deleteCsvFile(csvFile);
+                }
             }
         } catch (final DataStoreException e) {
             if (!isIgnoreDataStoreException(paramMap)) {
@@ -181,4 +200,19 @@ public class CsvListDataStore extends CsvDataStore {
         }
     }
 
+    /**
+     * Deletes a processed file.
+     *
+     * @param csvFile the file to delete
+     */
+    protected void deleteCsvFile(final File csvFile) {
+        if (!csvFile.delete()) {
+            logger.warn("Failed to delete {}", csvFile.getAbsolutePath());
+        }
+    }
+
+    /** The files of one crawl that are to be deleted after it. */
+    private static class ProcessedFiles extends ArrayList<File> {
+        private static final long serialVersionUID = 1L;
+    }
 }
