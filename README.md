@@ -24,8 +24,8 @@ manually:
 With Fess 15.11 or later, the data store screen can insert an example into the
 Parameters and Script fields.
 
-For `CsvListDataStore`, inserting it also empties the Permissions field, because
-what that field holds is added to the permissions read from a file (`file:`,
-`smb:`, `ftp:`). A listed URL without such permissions, such as `http:` or
-`s3:`, then has none: enter the Permissions yourself, or searches do not find
-its documents.
+For `CsvListDataStore`, what the Permissions field holds is added to the
+permissions read from a listed file (`file:`, `smb:`, `ftp:`). Remove
+`{role}guest` there if only the file's own permissions should apply. A listed
+URL without such permissions, such as `http:` or `s3:`, has only what the field
+holds.
