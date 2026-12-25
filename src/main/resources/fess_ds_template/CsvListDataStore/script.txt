@@ -1,0 +1,2 @@
+event_type=cell1
+url=cell2
