@@ -100,6 +100,12 @@ public class CsvDataStore extends AbstractDataStore {
     /** Parameter name for CSV file encoding. */
     protected static final String CSV_FILE_ENCODING_PARAM = "file_encoding";
 
+    /** The parameter of Fess that stops the deletion of the documents a crawl did not reach. */
+    private static final String DELETE_OLD_DOCS_PARAM = "delete_old_docs";
+
+    /** Key of the holder that tells store() which configured files and directories are not there. */
+    private static final String MISSING_SOURCES_PARAM = "csvdatastore.missing_sources";
+
     /** Parameter name for CSV file paths. */
     protected static final String CSV_FILES_PARAM = "files";
 
@@ -127,6 +133,23 @@ public class CsvDataStore extends AbstractDataStore {
         return this.getClass().getSimpleName();
     }
 
+    @Override
+    public void store(final DataConfig dataConfig, final IndexUpdateCallback callback, final DataStoreParams initParamMap) {
+        // storeData() receives a shallow copy of initParamMap, so it shares this holder
+        final StringBuilder missingSources = new StringBuilder();
+        initParamMap.put(MISSING_SOURCES_PARAM, missingSources);
+        try {
+            super.store(dataConfig, callback, initParamMap);
+        } finally {
+            // Fess reads this from its own parameters when it decides whether to delete old documents
+            if (!missingSources.isEmpty() && !Constants.FALSE.equals(initParamMap.getAsString(DELETE_OLD_DOCS_PARAM))) {
+                // the crawl does not see all the data, so the documents it does not reach are not known to be removed
+                logger.warn("Stale documents are not deleted because files or directories are not found: {}", missingSources);
+                initParamMap.put(DELETE_OLD_DOCS_PARAM, Constants.FALSE);
+            }
+        }
+    }
+
     /**
      * Gets the list of CSV files to process based on the provided parameters.
      *
@@ -136,6 +159,7 @@ public class CsvDataStore extends AbstractDataStore {
     protected List<File> getCsvFileList(final DataStoreParams paramMap) {
         String value = paramMap.getAsString(CSV_FILES_PARAM);
         final List<File> fileList = new ArrayList<>();
+        final List<String> notFoundList = new ArrayList<>();
         if (StringUtil.isBlank(value)) {
             value = paramMap.getAsString(CSV_DIRS_PARAM);
             if (StringUtil.isBlank(value)) {
@@ -144,13 +168,15 @@ public class CsvDataStore extends AbstractDataStore {
             logger.info("{}={}", CSV_DIRS_PARAM, value);
             final String[] values = value.split(",");
             for (final String path : values) {
-                final File dir = new File(path);
-                if (dir.isDirectory()) {
-                    stream(dir.listFiles()).of(stream -> stream.filter(f -> isCsvFile(f.getParentFile(), f.getName(), paramMap))
+                // null if the path is not a directory or cannot be read, unlike an empty directory
+                final File[] files = new File(path).listFiles();
+                if (files != null) {
+                    stream(files).of(stream -> stream.filter(f -> isCsvFile(f.getParentFile(), f.getName(), paramMap))
                             .sorted(Comparator.comparingLong(File::lastModified))
                             .forEach(f -> fileList.add(f)));
-                } else {
-                    logger.warn("{} is not a directory.", path);
+                } else if (StringUtil.isNotBlank(path)) {
+                    logger.warn("{} is not a directory or cannot be read.", path);
+                    notFoundList.add(path);
                 }
             }
         } else {
@@ -162,8 +188,15 @@ public class CsvDataStore extends AbstractDataStore {
                     fileList.add(file);
                 } else {
                     logger.warn("{} is not found.", path);
+                    // a file that is there but is not read, such as one with another suffix, is not missing
+                    if (!file.isFile() && StringUtil.isNotBlank(path)) {
+                        notFoundList.add(path);
+                    }
                 }
             }
+        }
+        if (paramMap.get(MISSING_SOURCES_PARAM) instanceof final StringBuilder missingSources) {
+            missingSources.append(String.join(", ", notFoundList));
         }
         if (fileList.isEmpty() && logger.isDebugEnabled()) {
             logger.debug("No csv files in {}", value);

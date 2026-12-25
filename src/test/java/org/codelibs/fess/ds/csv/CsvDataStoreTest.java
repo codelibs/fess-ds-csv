@@ -1207,4 +1207,103 @@ public class CsvDataStoreTest extends UnitDsTestCase {
         assertEquals(1, failureUrls.size());
         assertTrue(failureUrls.toString(), failureUrls.get(0).endsWith(":3"));
     }
+
+    /** Crawls with the given parameters into the callback and returns the parameters after the crawl. */
+    private org.codelibs.fess.entity.DataStoreParams crawl(final TestIndexUpdateCallback callback, final String key, final String value) {
+        registerCrawlerComponents();
+        org.codelibs.fess.util.ComponentUtil.register(new org.codelibs.fess.helper.CrawlingInfoHelper(), "crawlingInfoHelper");
+        final org.codelibs.fess.opensearch.config.exentity.DataConfig dataConfig =
+                new org.codelibs.fess.opensearch.config.exentity.DataConfig();
+        dataConfig.setBoost(1.0f);
+        dataConfig.setHandlerParameter("script_type=javascript\nhas_header_line=true\n" + key + "=" + value);
+        dataConfig.setHandlerScript("url=\"http://example.com/\" + id");
+        final org.codelibs.fess.entity.DataStoreParams initParamMap = new org.codelibs.fess.entity.DataStoreParams();
+        dataStore.store(dataConfig, callback, initParamMap);
+        return initParamMap;
+    }
+
+    private java.io.File writeCsv(final java.nio.file.Path file, final String id) throws java.io.IOException {
+        java.nio.file.Files.writeString(file, "id\n" + id + "\n", java.nio.charset.StandardCharsets.UTF_8);
+        return file.toFile();
+    }
+
+    @Test
+    public void test_storeData_keeps_old_docs_when_the_only_file_is_missing(
+            @org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir) {
+        final TestIndexUpdateCallback callback = new TestIndexUpdateCallback();
+
+        final org.codelibs.fess.entity.DataStoreParams paramMap = crawl(callback, "files", tempDir.resolve("missing.csv").toString());
+
+        assertEquals("false", paramMap.getAsString("delete_old_docs"));
+        assertEquals(0, callback.dataMapList.size());
+    }
+
+    @Test
+    public void test_storeData_reads_the_other_files_and_keeps_old_docs_when_one_file_is_missing(
+            @org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir) throws Exception {
+        final java.io.File first = writeCsv(tempDir.resolve("first.csv"), "1");
+        final java.io.File last = writeCsv(tempDir.resolve("last.csv"), "2");
+        final String missing = tempDir.resolve("missing.csv").toString();
+        final TestIndexUpdateCallback callback = new TestIndexUpdateCallback();
+
+        final org.codelibs.fess.entity.DataStoreParams paramMap =
+                crawl(callback, "files", first.getPath() + "," + missing + "," + last.getPath());
+
+        assertEquals("false", paramMap.getAsString("delete_old_docs"));
+        assertEquals(2, callback.dataMapList.size());
+    }
+
+    @Test
+    public void test_storeData_keeps_old_docs_when_one_directory_is_missing(
+            @org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir) throws Exception {
+        writeCsv(tempDir.resolve("first.csv"), "1");
+        final TestIndexUpdateCallback callback = new TestIndexUpdateCallback();
+
+        final org.codelibs.fess.entity.DataStoreParams paramMap =
+                crawl(callback, "directories", tempDir.resolve("missing") + "," + tempDir);
+
+        assertEquals("false", paramMap.getAsString("delete_old_docs"));
+        assertEquals(1, callback.dataMapList.size());
+    }
+
+    @Test
+    public void test_storeData_keeps_old_docs_when_a_directory_is_a_file(@org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir)
+            throws Exception {
+        final java.io.File file = writeCsv(tempDir.resolve("first.csv"), "1");
+
+        assertEquals("false", crawl(new TestIndexUpdateCallback(), "directories", file.getPath()).getAsString("delete_old_docs"));
+    }
+
+    @Test
+    public void test_storeData_keeps_old_docs_when_a_directory_cannot_be_listed(
+            @org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir) throws Exception {
+        final java.io.File dir = java.nio.file.Files.createDirectory(tempDir.resolve("unreadable")).toFile();
+        writeCsv(dir.toPath().resolve("first.csv"), "1");
+        dir.setReadable(false);
+        try {
+            // permissions are not enforced for a privileged user
+            org.junit.jupiter.api.Assumptions.assumeTrue(dir.listFiles() == null);
+
+            assertEquals("false", crawl(new TestIndexUpdateCallback(), "directories", dir.getPath()).getAsString("delete_old_docs"));
+        } finally {
+            dir.setReadable(true);
+        }
+    }
+
+    @Test
+    public void test_storeData_keeps_old_docs_over_an_explicit_delete_old_docs(
+            @org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir) {
+        final String missing = tempDir.resolve("missing.csv") + "\ndelete_old_docs=true";
+
+        assertEquals("false", crawl(new TestIndexUpdateCallback(), "files", missing).getAsString("delete_old_docs"));
+    }
+
+    @Test
+    public void test_storeData_deletes_old_docs_when_everything_is_there(@org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir)
+            throws Exception {
+        // an empty directory, a file with another suffix and a blank entry are not missing data
+        final java.io.File text = writeCsv(tempDir.resolve("data.txt"), "1");
+        assertNull(crawl(new TestIndexUpdateCallback(), "directories", "," + tempDir).getAsString("delete_old_docs"));
+        assertNull(crawl(new TestIndexUpdateCallback(), "files", "," + text.getPath()).getAsString("delete_old_docs"));
+    }
 }

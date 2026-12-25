@@ -762,6 +762,61 @@ public class CsvListDataStoreTest extends UnitDsTestCase {
         }
     }
 
+    /** A callback that records whether the crawl committed it. */
+    private static class CommitRecordingCallback extends TestIndexUpdateCallback {
+        private boolean committed;
+
+        @Override
+        public void commit() {
+            committed = true;
+        }
+    }
+
+    private org.codelibs.fess.entity.DataStoreParams crawl(final CommitRecordingCallback callback, final String key, final String value) {
+        registerCrawlerComponents();
+        ComponentUtil.register(new org.codelibs.fess.crawler.client.CrawlerClientFactory(),
+                org.codelibs.fess.crawler.client.CrawlerClientFactory.class.getCanonicalName());
+        ComponentUtil.register(new org.codelibs.fess.helper.CrawlingInfoHelper(), "crawlingInfoHelper");
+        final org.codelibs.fess.opensearch.config.exentity.DataConfig dataConfig =
+                new org.codelibs.fess.opensearch.config.exentity.DataConfig();
+        dataConfig.setBoost(1.0f);
+        dataConfig.setHandlerParameter("script_type=javascript\nhas_header_line=true\ntimestamp_margin=10000\n" + key + "=" + value);
+        dataConfig.setHandlerScript("url=\"http://example.com/\" + id");
+        final org.codelibs.fess.entity.DataStoreParams initParamMap = new org.codelibs.fess.entity.DataStoreParams();
+        dataStore.store(dataConfig, callback, initParamMap);
+        return initParamMap;
+    }
+
+    @Test
+    public void test_storeData_keeps_old_docs_when_one_file_is_missing(@org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir)
+            throws Exception {
+        final java.io.File file = tempDir.resolve("first.csv").toFile();
+        java.nio.file.Files.writeString(file.toPath(), "id\n1\n", java.nio.charset.StandardCharsets.UTF_8);
+        file.setLastModified(System.currentTimeMillis() - 20000);
+        final CommitRecordingCallback callback = new CommitRecordingCallback();
+
+        final org.codelibs.fess.entity.DataStoreParams paramMap =
+                crawl(callback, "files", file.getPath() + "," + tempDir.resolve("missing.csv"));
+
+        assertEquals("false", paramMap.getAsString("delete_old_docs"));
+        assertTrue(callback.committed);
+        // the file that is there was processed, which deletes it
+        assertFalse(file.exists());
+    }
+
+    @Test
+    public void test_storeData_succeeds_with_a_file_that_is_still_too_new(
+            @org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir) throws Exception {
+        final java.io.File file = tempDir.resolve("new.csv").toFile();
+        java.nio.file.Files.writeString(file.toPath(), "id\n1\n", java.nio.charset.StandardCharsets.UTF_8);
+        final CommitRecordingCallback callback = new CommitRecordingCallback();
+
+        crawl(callback, "files", file.getPath());
+
+        assertTrue(callback.committed);
+        assertTrue(file.exists());
+    }
+
     @Test
     public void test_storeData_deletes_the_file_only_when_the_changes_are_indexed() throws Exception {
         registerCrawlerComponents();
