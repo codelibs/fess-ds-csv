@@ -816,4 +816,109 @@ public class CsvListDataStoreTest extends UnitDsTestCase {
         assertTrue(callback.committed);
         assertTrue(file.exists());
     }
+
+    @Test
+    public void test_storeData_deletes_the_file_only_when_the_changes_are_indexed() throws Exception {
+        registerCrawlerComponents();
+        org.codelibs.fess.util.ComponentUtil.register(new org.codelibs.fess.crawler.client.CrawlerClientFactory(),
+                org.codelibs.fess.crawler.client.CrawlerClientFactory.class.getCanonicalName());
+        for (final boolean failed : new boolean[] { true, false }) {
+            final java.io.File csvFile = writeTempCsv("id\n1\n");
+            assertTrue(csvFile.setLastModified(System.currentTimeMillis() - 60_000L));
+            try {
+                final TestIndexUpdateCallback callback = new TestIndexUpdateCallback() {
+                    @Override
+                    public Throwable getFailure(final String configId) {
+                        return failed ? new IllegalStateException("write blocked") : null;
+                    }
+                };
+                final org.codelibs.fess.entity.DataStoreParams paramMap = new org.codelibs.fess.entity.DataStoreParams();
+                paramMap.put("files", csvFile.getAbsolutePath());
+
+                dataStore.storeData(new org.codelibs.fess.opensearch.config.exentity.DataConfig(), callback, paramMap,
+                        new java.util.LinkedHashMap<>(), new java.util.HashMap<>());
+
+                assertEquals(failed, csvFile.exists());
+            } finally {
+                csvFile.delete();
+            }
+        }
+    }
+
+    @Test
+    public void test_storeData_keeps_the_file_when_the_commit_fails() throws Exception {
+        // a document refused for its own content is refused again, so it does not keep the file
+        assertFalse(isFileKept(new TestIndexUpdateCallback() {
+            @Override
+            public void commit() {
+                throw new org.codelibs.fess.opensearch.client.BulkRejectedException("rejected", java.util.Collections.emptyList(), false);
+            }
+        }));
+        assertTrue(isFileKept(new TestIndexUpdateCallback() {
+            @Override
+            public void commit() {
+                throw new IllegalStateException("write blocked");
+            }
+        }));
+    }
+
+    @Test
+    public void test_processCsv_keeps_the_file_of_a_stopped_crawl() throws Exception {
+        registerCrawlerComponents();
+        final java.io.File csvFile = writeTempCsv("id\n1\n2\n");
+        try {
+            dataStore.processCsv(new org.codelibs.fess.opensearch.config.exentity.DataConfig(), new TestIndexUpdateCallback() {
+                @Override
+                public void store(final org.codelibs.fess.entity.DataStoreParams paramMap, final java.util.Map<String, Object> dataMap) {
+                    dataStore.stop();
+                }
+            }, new org.codelibs.fess.entity.DataStoreParams(), new java.util.LinkedHashMap<>(),
+                    // a row reaches the callback only with a url
+                    new java.util.HashMap<>(java.util.Map.of("url", "file:/row")), new com.orangesignal.csv.CsvConfig(), csvFile, 0L,
+                    "UTF-8", true);
+
+            assertTrue(csvFile.exists());
+        } finally {
+            csvFile.delete();
+        }
+    }
+
+    @Test
+    public void test_storeData_keeps_a_file_rewritten_during_the_crawl() throws Exception {
+        final java.io.File[] file = new java.io.File[1];
+        assertTrue(isFileKept(new TestIndexUpdateCallback() {
+            @Override
+            public void commit() {
+                try {
+                    java.nio.file.Files.writeString(file[0].toPath(), "2\n", java.nio.file.StandardOpenOption.APPEND);
+                } catch (final java.io.IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            }
+        }, file));
+    }
+
+    private boolean isFileKept(final TestIndexUpdateCallback callback, final java.io.File... holder) throws Exception {
+        registerCrawlerComponents();
+        org.codelibs.fess.util.ComponentUtil.register(new org.codelibs.fess.crawler.client.CrawlerClientFactory(),
+                org.codelibs.fess.crawler.client.CrawlerClientFactory.class.getCanonicalName());
+        final java.io.File csvFile = writeTempCsv("id\n1\n");
+        assertTrue(csvFile.setLastModified(System.currentTimeMillis() - 60_000L));
+        if (holder.length > 0) {
+            holder[0] = csvFile;
+        }
+        try {
+            final org.codelibs.fess.entity.DataStoreParams paramMap = new org.codelibs.fess.entity.DataStoreParams();
+            paramMap.put("files", csvFile.getAbsolutePath());
+            try {
+                dataStore.storeData(new org.codelibs.fess.opensearch.config.exentity.DataConfig(), callback, paramMap,
+                        new java.util.LinkedHashMap<>(), new java.util.HashMap<>());
+            } catch (final org.codelibs.fess.exception.DataStoreException e) {
+                // the failure of a commit is reported
+            }
+            return csvFile.exists();
+        } finally {
+            csvFile.delete();
+        }
+    }
 }

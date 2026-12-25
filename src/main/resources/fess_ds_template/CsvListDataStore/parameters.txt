@@ -1,0 +1,3 @@
+directories=
+file_encoding=UTF-8
+delete_processed_file=false
