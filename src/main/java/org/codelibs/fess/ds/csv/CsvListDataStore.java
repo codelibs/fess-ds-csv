@@ -28,6 +28,7 @@ import org.codelibs.fess.ds.callback.FileListIndexUpdateCallbackImpl;
 import org.codelibs.fess.ds.callback.IndexUpdateCallback;
 import org.codelibs.fess.entity.DataStoreParams;
 import org.codelibs.fess.exception.DataStoreException;
+import org.codelibs.fess.opensearch.client.BulkRejectedException;
 import org.codelibs.fess.opensearch.config.exentity.DataConfig;
 import org.codelibs.fess.util.ComponentUtil;
 
@@ -153,22 +154,48 @@ public class CsvListDataStore extends CsvDataStore {
         dataConfig.initializeClientFactory(() -> crawlerClientFactory);
         final ProcessedFiles processedFiles = new ProcessedFiles();
         paramMap.put(PROCESSED_FILES_PARAM, processedFiles);
+        final FileListIndexUpdateCallbackImpl fileListIndexUpdateCallback;
         try {
-            final FileListIndexUpdateCallbackImpl fileListIndexUpdateCallback =
-                    new FileListIndexUpdateCallbackImpl(callback, crawlerClientFactory, nThreads);
+            fileListIndexUpdateCallback = new FileListIndexUpdateCallbackImpl(callback, crawlerClientFactory, nThreads);
             super.storeData(dataConfig, fileListIndexUpdateCallback, paramMap, scriptMap, defaultDataMap);
-            fileListIndexUpdateCallback.commit();
         } catch (final Exception e) {
             throw new DataStoreException(e);
         }
 
+        try {
+            fileListIndexUpdateCallback.commit();
+        } catch (final BulkRejectedException e) {
+            // a document refused for its own content is refused again, so only an engine failure keeps the files
+            deleteProcessedFiles(dataConfig, callback, processedFiles);
+            throw new DataStoreException(e);
+        } catch (final Exception e) {
+            warnKeptFiles(processedFiles);
+            throw new DataStoreException(e);
+        }
+        deleteProcessedFiles(dataConfig, callback, processedFiles);
+    }
+
+    private void deleteProcessedFiles(final DataConfig dataConfig, final IndexUpdateCallback callback,
+            final ProcessedFiles processedFiles) {
         // a file is the only record of its changes: keep it for the next crawl if documents were not indexed
         if (callback.getFailure(dataConfig.getConfigId()) != null) {
-            if (!processedFiles.isEmpty()) {
-                logger.warn("Processed files are not deleted because documents were not indexed: {}", processedFiles);
+            warnKeptFiles(processedFiles);
+            return;
+        }
+        for (final ProcessedFile processed : processedFiles) {
+            final File file = processed.file();
+            if (file.lastModified() != processed.lastModified() || file.length() != processed.length()) {
+                logger.warn("A processed file was changed during the crawl and is not deleted: {}", file.getAbsolutePath());
+            } else {
+                deleteCsvFile(file);
             }
-        } else {
-            processedFiles.forEach(this::deleteCsvFile);
+        }
+    }
+
+    private void warnKeptFiles(final ProcessedFiles processedFiles) {
+        if (!processedFiles.isEmpty()) {
+            logger.warn("Processed files are not deleted because documents were not indexed: {}",
+                    processedFiles.stream().map(ProcessedFile::file).toList());
         }
     }
 
@@ -176,14 +203,17 @@ public class CsvListDataStore extends CsvDataStore {
     protected void processCsv(final DataConfig dataConfig, final IndexUpdateCallback callback, final DataStoreParams paramMap,
             final Map<String, String> scriptMap, final Map<String, Object> defaultDataMap, final CsvConfig csvConfig, final File csvFile,
             final long readInterval, final String csvFileEncoding, final boolean hasHeaderLine) {
+        // the state before reading, to tell a file which is rewritten while it waits to be deleted
+        final ProcessedFile processedFile = new ProcessedFile(csvFile, csvFile.lastModified(), csvFile.length());
         try {
             super.processCsv(dataConfig, callback, paramMap, scriptMap, defaultDataMap, csvConfig, csvFile, readInterval, csvFileEncoding,
                     hasHeaderLine);
 
-            if (isDeleteProcessedFile(paramMap)) {
+            // a stopped crawl has not read the rest of the file
+            if (alive && isDeleteProcessedFile(paramMap)) {
                 // storeData() deletes the file once its changes are in the index
                 if (paramMap.get(PROCESSED_FILES_PARAM) instanceof final ProcessedFiles processedFiles) {
-                    processedFiles.add(csvFile);
+                    processedFiles.add(processedFile);
                 } else {
                     deleteCsvFile(csvFile);
                 }
@@ -211,8 +241,12 @@ public class CsvListDataStore extends CsvDataStore {
         }
     }
 
+    /** A file which was read, with its state before that. */
+    private record ProcessedFile(File file, long lastModified, long length) {
+    }
+
     /** The files of one crawl that are to be deleted after it. */
-    private static class ProcessedFiles extends ArrayList<File> {
+    private static class ProcessedFiles extends ArrayList<ProcessedFile> {
         private static final long serialVersionUID = 1L;
     }
 }
