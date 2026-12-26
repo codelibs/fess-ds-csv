@@ -101,7 +101,7 @@ public class CsvDataStore extends AbstractDataStore {
     protected static final String CSV_FILE_ENCODING_PARAM = "file_encoding";
 
     /** The parameter of Fess that stops the deletion of the documents a crawl did not reach. */
-    private static final String DELETE_OLD_DOCS_PARAM = "delete_old_docs";
+    protected static final String DELETE_OLD_DOCS_PARAM = "delete_old_docs";
 
     /** Key of the holder that tells store() which configured files and directories are not there. */
     private static final String MISSING_SOURCES_PARAM = "csvdatastore.missing_sources";

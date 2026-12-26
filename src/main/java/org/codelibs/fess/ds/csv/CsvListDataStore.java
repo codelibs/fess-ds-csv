@@ -76,6 +76,23 @@ public class CsvListDataStore extends CsvDataStore {
     }
 
     @Override
+    public void store(final DataConfig dataConfig, final IndexUpdateCallback callback, final DataStoreParams initParamMap) {
+        try {
+            super.store(dataConfig, callback, initParamMap);
+        } finally {
+            // a processed file is deleted, so a later crawl does not reach its documents although they are not removed
+            if (isDeleteProcessedFile(initParamMap)) {
+                final String value = initParamMap.getAsString(DELETE_OLD_DOCS_PARAM);
+                if (StringUtil.isNotBlank(value) && !Constants.FALSE.equalsIgnoreCase(value)) {
+                    logger.warn("{}={} is ignored because {} is enabled: a crawl reads only the new events.", DELETE_OLD_DOCS_PARAM, value,
+                            DELETE_PROCESSED_FILE_PARAM);
+                }
+                initParamMap.put(DELETE_OLD_DOCS_PARAM, Constants.FALSE);
+            }
+        }
+    }
+
+    @Override
     protected boolean isCsvFile(final File parentFile, final String filename, final DataStoreParams paramMap) {
         if (super.isCsvFile(parentFile, filename, paramMap)) {
             final File file = new File(parentFile, filename);
@@ -154,9 +171,28 @@ public class CsvListDataStore extends CsvDataStore {
         dataConfig.initializeClientFactory(() -> crawlerClientFactory);
         final ProcessedFiles processedFiles = new ProcessedFiles();
         paramMap.put(PROCESSED_FILES_PARAM, processedFiles);
+        // an event is sent only once, so its document must not expire unless the data config sets time_to_live
+        final boolean withoutDefaultExpires = isDeleteProcessedFile(paramMap) && dataConfig.getTimeToLive() == null;
+        final String expiresField = ComponentUtil.getFessConfig().getIndexFieldExpires();
+        if (withoutDefaultExpires) {
+            defaultDataMap.remove(expiresField);
+        }
         final FileListIndexUpdateCallbackImpl fileListIndexUpdateCallback;
         try {
-            fileListIndexUpdateCallback = new FileListIndexUpdateCallbackImpl(callback, crawlerClientFactory, nThreads);
+            fileListIndexUpdateCallback = new FileListIndexUpdateCallbackImpl(callback, crawlerClientFactory, nThreads) {
+                @Override
+                protected void mergeResponseData(final Map<String, Object> dataMap, final Map<String, Object> responseDataMap) {
+                    // the value of a script, which the transformer of the listed file overwrites
+                    final Object expires = dataMap.get(expiresField);
+                    super.mergeResponseData(dataMap, responseDataMap);
+                    if (withoutDefaultExpires) {
+                        dataMap.remove(expiresField);
+                        if (expires != null) {
+                            dataMap.put(expiresField, expires);
+                        }
+                    }
+                }
+            };
             super.storeData(dataConfig, fileListIndexUpdateCallback, paramMap, scriptMap, defaultDataMap);
         } catch (final Exception e) {
             throw new DataStoreException(e);
