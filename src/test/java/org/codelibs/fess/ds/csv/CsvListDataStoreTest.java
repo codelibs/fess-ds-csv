@@ -921,4 +921,134 @@ public class CsvListDataStoreTest extends UnitDsTestCase {
             csvFile.delete();
         }
     }
+
+    private static final java.util.Date TRANSFORMER_EXPIRES = new java.util.Date(1_000_000L);
+
+    @Test
+    public void test_store_event_feed_documents_do_not_expire(@org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir)
+            throws Exception {
+        final ListCrawl result = crawlList(tempDir, "", "");
+
+        assertFalse(result.document.containsKey("expires"));
+        assertEquals("false", result.paramMap.getAsString("delete_old_docs"));
+    }
+
+    @Test
+    public void test_store_full_listing_is_unchanged(@org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir) throws Exception {
+        final ListCrawl result = crawlList(tempDir, "delete_processed_file=false", "");
+
+        assertEquals(TRANSFORMER_EXPIRES, result.document.get("expires"));
+        assertNull(result.paramMap.getAsString("delete_old_docs"));
+    }
+
+    @Test
+    public void test_store_event_feed_keeps_time_to_live(@org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir)
+            throws Exception {
+        final ListCrawl result = crawlList(tempDir, "time_to_live=60", "");
+
+        assertEquals(TRANSFORMER_EXPIRES, result.document.get("expires"));
+        assertEquals("false", result.paramMap.getAsString("delete_old_docs"));
+    }
+
+    @Test
+    public void test_store_event_feed_keeps_an_expiration_date_set_by_the_script(
+            @org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir) throws Exception {
+        final ListCrawl result = crawlList(tempDir, "", "expires=\"2030-01-01T00:00:00.000Z\"");
+
+        assertEquals("2030-01-01T00:00:00.000Z", result.document.get("expires"));
+    }
+
+    @Test
+    public void test_store_event_feed_overrides_delete_old_docs(@org.junit.jupiter.api.io.TempDir final java.nio.file.Path tempDir)
+            throws Exception {
+        final ListCrawl result = crawlList(tempDir, "delete_old_docs=true", "");
+
+        assertEquals("false", result.paramMap.getAsString("delete_old_docs"));
+    }
+
+    /** The one indexed document of a crawl and the parameters Fess reads after it. */
+    private record ListCrawl(java.util.Map<String, Object> document, org.codelibs.fess.entity.DataStoreParams paramMap) {
+    }
+
+    /**
+     * Crawls a list file with one create event through store(), with the default expiration of a crawl job and a
+     * transformer which sets an expiration date as the file transformer of Fess does.
+     */
+    private ListCrawl crawlList(final java.nio.file.Path tempDir, final String parameters, final String script) throws Exception {
+        registerCrawlerComponents();
+        registerTransformer();
+        final org.codelibs.fess.crawler.client.CrawlerClientFactory factory = new org.codelibs.fess.crawler.client.CrawlerClientFactory();
+        factory.addClient("example:.*", new org.codelibs.fess.crawler.client.CrawlerClient() {
+            @Override
+            public void setInitParameterMap(final java.util.Map<String, Object> params) {
+                // no parameters
+            }
+
+            @Override
+            public org.codelibs.fess.crawler.entity.ResponseData execute(final org.codelibs.fess.crawler.entity.RequestData request) {
+                final org.codelibs.fess.crawler.entity.ResponseData responseData = new org.codelibs.fess.crawler.entity.ResponseData();
+                responseData.setUrl(request.getUrl());
+                return responseData;
+            }
+        });
+        ComponentUtil.register(factory, org.codelibs.fess.crawler.client.CrawlerClientFactory.class.getCanonicalName());
+        ComponentUtil.register(new org.codelibs.fess.helper.CrawlingInfoHelper() {
+            {
+                documentExpires = System.currentTimeMillis() + 3 * 24 * 60 * 60 * 1000L;
+            }
+        }, "crawlingInfoHelper");
+
+        final java.io.File file = tempDir.resolve("list.csv").toFile();
+        java.nio.file.Files.writeString(file.toPath(), "id\n1\n", java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(file.setLastModified(System.currentTimeMillis() - 20000));
+        final org.codelibs.fess.opensearch.config.exentity.DataConfig dataConfig =
+                new org.codelibs.fess.opensearch.config.exentity.DataConfig();
+        dataConfig.setBoost(1.0f);
+        dataConfig.setHandlerParameter(
+                "script_type=javascript\nhas_header_line=true\nfiles=" + file.getPath().replace('\\', '/') + "\n" + parameters);
+        dataConfig.setHandlerScript("url=\"example:\" + id\nevent_type=\"create\"\n" + script);
+        final org.codelibs.fess.entity.DataStoreParams initParamMap = new org.codelibs.fess.entity.DataStoreParams();
+        initParamMap.put(org.codelibs.fess.Constants.SESSION_ID, "session1");
+        final CommitRecordingCallback callback = new CommitRecordingCallback();
+
+        dataStore.store(dataConfig, callback, initParamMap);
+
+        assertEquals(1, callback.dataMapList.size());
+        return new ListCrawl(callback.dataMapList.get(0), initParamMap);
+    }
+
+    /** Registers a rule manager which routes every response to a transformer setting an expiration date. */
+    private void registerTransformer() {
+        final org.lastaflute.di.core.LaContainer container = org.lastaflute.di.core.factory.SingletonLaContainerFactory.getContainer();
+        if (container.hasComponentDef(org.codelibs.fess.crawler.rule.RuleManager.class)) {
+            return;
+        }
+        final org.codelibs.fess.crawler.processor.impl.DefaultResponseProcessor processor =
+                new org.codelibs.fess.crawler.processor.impl.DefaultResponseProcessor();
+        processor.setTransformer(new org.codelibs.fess.crawler.transformer.Transformer() {
+            @Override
+            public org.codelibs.fess.crawler.entity.ResultData transform(final org.codelibs.fess.crawler.entity.ResponseData data) {
+                final org.codelibs.fess.crawler.entity.ResultData resultData = new org.codelibs.fess.crawler.entity.ResultData();
+                resultData.setRawData(new java.util.HashMap<>(java.util.Map.of("expires", TRANSFORMER_EXPIRES)));
+                return resultData;
+            }
+
+            @Override
+            public Object getData(final org.codelibs.fess.crawler.entity.AccessResultData<?> accessResultData) {
+                return null;
+            }
+
+            @Override
+            public String getName() {
+                return "testTransformer";
+            }
+        });
+        final org.codelibs.fess.crawler.rule.impl.RuleManagerImpl ruleManager = new org.codelibs.fess.crawler.rule.impl.RuleManagerImpl();
+        final org.codelibs.fess.crawler.rule.impl.RegexRule rule = new org.codelibs.fess.crawler.rule.impl.RegexRule();
+        rule.setRuleId("testRule");
+        rule.addRule("url", "example:.*");
+        rule.setResponseProcessor(processor);
+        ruleManager.addRule(rule);
+        container.register(ruleManager, "ruleManager");
+    }
 }
